@@ -1,3 +1,4 @@
+//Authored by: Owen Dawson
 #include "color.h"
 
 #include <algorithm>

@@ -1,3 +1,4 @@
+//Authored by: Owen Dawson
 #include <algorithm>
 #include <cmath>
 #include <fstream>

@@ -1,3 +1,4 @@
+//Authored by: Owen Dawson
 #ifndef COLOR_H
 #define COLOR_H
 
