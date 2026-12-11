@@ -1,189 +1,247 @@
+#include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <vector>
 
-struct color {
-    double r = 255;
-    double g = 255;
-    double b = 255;
-};
+#include "color.h"
 
 enum class colorRating { HIGHRISK, CAUTION, SAFE };
 
 struct pairResult {
-    std::size_t color1;
-    std::size_t color2;
-    double normal;
-    double modeled;
-    double distinguishability;
-    colorRating rating;
+  std::size_t color1;
+  std::size_t color2;
+  double distinguishability;
+  colorRating rating;
 };
 
-using palette = std::vector<color>;
-using resultList = std::vector<pairResult>;
-
 /*
-    The largest possible distance between two RGB values is from black to white. If we use a cube
-   for reference, the diagonal between 0 and 255 is roughly 255 * sqrt(3). Dividing a distance by
-   this length gives scale from 0-100%. This scale tells us that if two colors have a percentage of
-   100%, it's as different as black and white. If it has a percentage of 0% the colors are almost
-   identical. The red-green model elaves black and white unchanged, so the same maximum applies to
-   my modeled distance.
+  Max distance is black to white, the diagonal of the RGB cube: 255 * sqrt(3). Dividing by it
+  gives a 0-100% scale. Each row of the Machado matrices adds up to 1, which leaves black and
+  white unchanged, so the same max applies to the modeled distance.
 */
-const double maxDistance = 255 * std::sqrt(3.0);
+const double MAX_DISTANCE = MAX_CHANNEL * std::sqrt(3.0);
+const double PERCENT = 100;
 /*
-    The cutoffs (which are 17% and 34%) were chosen so that every pair that becomes
-    nearly indistinguishabile per the Machado (2009) simulation is flagged as at *least*
-    Caution. These values were tested against every respective pair in the Okabe-Ito and
-    Matplotlib tab10 palettes.
+  Thresholds (8% and 16%) were tested on the Okabe-Ito and Matplotlib tab10 palettes.
 */
-const double riskThreshold = 17;
-const double cautionThreshold = 34;
+const double RISK_THRESHOLD = 8;
+const double CAUTION_THRESHOLD = 16;
+/*
+  Protanopia and deuteranopia simulation matrices (severity 1.0) from Machado, Oliveira, and
+  Fernandes (2009), "A Physiologically-based Model for Simulation of Color Vision Deficiency."
+*/
+const double PROTANOPIA[3][3] = {
+  {0.152286, 1.052583, -0.204868},
+  {0.114503, 0.786281, 0.099216},
+  {-0.003882, -0.048116, 1.051998}
+};
+const double DEUTERANOPIA[3][3] = {
+  {0.367322, 0.860646, -0.227968},
+  {0.280085, 0.672501, 0.047413},
+  {-0.011820, 0.042940, 0.968881}
+};
+const std::size_t HEX_LENGTH = 6;
+const int HEX_PAIR = 2;
+const int HEX_BASE = 16;
 
-palette readPalette() {
-    palette colors;
+std::vector<color> readPalette(std::string fileName);
+void readHexColors(std::string line, std::vector<color>& colors);
+void readRgbColor(std::string line, std::vector<color>& colors);
+void addColor(color newColor, std::vector<color>& colors);
+double distance(color color1, color color2);
+colorRating rateDistinguishability(double distinguishability);
+std::vector<pairResult> comparePalette(const std::vector<color>& colors);
+std::string getRatingName(colorRating rating);
+void printResults(colorRating rating, const std::vector<pairResult>& results);
 
-    std::cout << "All color channel values can be integers or decimals, entered in comma separated "
-                 "formatting (e.g. 255.0, 128.5, 0).\n";
-    std::cout << "Press 'Enter' on an empty line to finish the palette.\n\n";
+int main() {
+  std::string fileName;
+  std::vector<color> colors;
+  std::vector<pairResult> results;
 
-    while (true) {
-        std::cout << "Enter Color " << colors.size() + 1 << " as r, g, b:\n";
+  std::cout << "Enter the palette file name (.txt, .json, or .svg):\n";
+  std::getline(std::cin, fileName);
 
-        std::string line;
-        if (!std::getline(std::cin, line) || line.empty()) {
-            break;
-        }
+  colors = readPalette(fileName);
 
-        std::istringstream in(line);
-        color currentColor;
-        char firstComma;
-        char secondComma;
+  if (colors.size() < 2) {
+    std::cout << "Please input at least 2 colors to compare.\n";
+    return 1;
+  }
 
-        if (!(in >> currentColor.r >> firstComma >> currentColor.g >> secondComma >>
-              currentColor.b)) {
-            std::cout << "RGB values must be comma-separated numeric values.\n";
-            continue;
-        } else if (firstComma != ',' || secondComma != ',') {
-            std::cout << "RGB values must be comma separated.\n";
-            continue;
-        } else if (
-            currentColor.r < 0 || currentColor.r > 255 || currentColor.g < 0 ||
-            currentColor.g > 255 || currentColor.b < 0 || currentColor.b > 255
-        ) {
-            std::cout << "RGB values must be between 0 and 255.\n";
-            continue;
-        }
+  results = comparePalette(colors);
 
-        colors.push_back(currentColor);
-    }
+  std::cout << "Compared (" << colors.size() << ") colors.\n\n";
+  printResults(colorRating::HIGHRISK, results);
+  printResults(colorRating::CAUTION, results);
+  printResults(colorRating::SAFE, results);
 
-    return colors;
+  return 0;
 }
 
-double distance(const color& color1, const color& color2) {
-    return std::sqrt(
-        (color1.r - color2.r) * (color1.r - color2.r) +
-        (color1.g - color2.g) * (color1.g - color2.g) +
-        (color1.b - color2.b) * (color1.b - color2.b)
-    );
+std::vector<color> readPalette(std::string fileName) {
+  std::vector<color> colors;
+  std::ifstream paletteFile(fileName);
+  std::string line;
+
+  if (!paletteFile) {
+    std::cout << "Could not open " << fileName << ".\n";
+    return colors;
+  }
+
+  while (std::getline(paletteFile, line)) {
+    if (line.find('#') != std::string::npos) {
+      readHexColors(line, colors);
+    } else {
+      readRgbColor(line, colors);
+    }
+  }
+
+  return colors;
+}
+
+void readHexColors(std::string line, std::vector<color>& colors) {
+  std::size_t hashIndex = line.find('#');
+
+  while (hashIndex != std::string::npos) {
+    const std::string hex = line.substr(hashIndex + 1, HEX_LENGTH);
+
+    if (hex.size() == HEX_LENGTH &&
+        hex.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+      addColor(
+        color(
+          std::stoi(hex.substr(0, HEX_PAIR), nullptr, HEX_BASE),
+          std::stoi(hex.substr(HEX_PAIR, HEX_PAIR), nullptr, HEX_BASE),
+          std::stoi(hex.substr(HEX_PAIR * 2, HEX_PAIR), nullptr, HEX_BASE)
+        ),
+        colors
+      );
+    }
+
+    hashIndex = line.find('#', hashIndex + 1);
+  }
+}
+
+void readRgbColor(std::string line, std::vector<color>& colors) {
+  std::istringstream lineStream(line);
+  double r;
+  double g;
+  double b;
+  char firstComma;
+  char secondComma;
+
+  if (!(lineStream >> r >> firstComma >> g >> secondComma >> b)) {
+    return;
+  }
+
+  lineStream >> std::ws;
+
+  if (firstComma != ',' || secondComma != ',' || !lineStream.eof()) {
+    std::cout << "Skipped \"" << line << "\": RGB values must be comma separated.\n";
+  } else if (
+    r < 0 || r > MAX_CHANNEL || g < 0 || g > MAX_CHANNEL || b < 0 || b > MAX_CHANNEL
+  ) {
+    std::cout << "Skipped \"" << line << "\": RGB values must be between 0 and 255.\n";
+  } else {
+    addColor(color(r, g, b), colors);
+  }
+}
+
+void addColor(color newColor, std::vector<color>& colors) {
+  for (color existingColor : colors) {
+    if (existingColor.getRed() == newColor.getRed() &&
+        existingColor.getGreen() == newColor.getGreen() &&
+        existingColor.getBlue() == newColor.getBlue()) {
+      return;
+    }
+  }
+
+  colors.push_back(newColor);
+}
+
+double distance(color color1, color color2) {
+  const double redDifference = color1.getRed() - color2.getRed();
+  const double greenDifference = color1.getGreen() - color2.getGreen();
+  const double blueDifference = color1.getBlue() - color2.getBlue();
+
+  return std::sqrt(
+    redDifference * redDifference +
+    greenDifference * greenDifference +
+    blueDifference * blueDifference
+  );
 }
 
 colorRating rateDistinguishability(double distinguishability) {
-    if (distinguishability < riskThreshold) {
-        return colorRating::HIGHRISK;
-    } else if (distinguishability < cautionThreshold) {
-        return colorRating::CAUTION;
-    }
+  if (distinguishability < RISK_THRESHOLD) {
+    return colorRating::HIGHRISK;
+  } else if (distinguishability < CAUTION_THRESHOLD) {
+    return colorRating::CAUTION;
+  }
 
-    return colorRating::SAFE;
+  return colorRating::SAFE;
 }
 
-resultList comparePalette(const palette& colors) {
-    resultList results;
+std::vector<pairResult> comparePalette(const std::vector<color>& colors) {
+  std::vector<pairResult> results;
 
-    // Compare 1 color index against the others.
-    for (std::size_t index1 = 0; index1 < colors.size(); index1++) {
-        // Compare everything after the current index so redundant checks are avoided.
-        for (std::size_t index2 = index1 + 1; index2 < colors.size(); index2++) {
-            const color& color1 = colors[index1];
-            const color& color2 = colors[index2];
+  for (std::size_t index1 = 0; index1 < colors.size(); index1++) {
+    for (std::size_t index2 = index1 + 1; index2 < colors.size(); index2++) {
+      const double protanDistance = distance(
+        colors[index1].simulate(PROTANOPIA), colors[index2].simulate(PROTANOPIA)
+      );
+      const double deutanDistance = distance(
+        colors[index1].simulate(DEUTERANOPIA), colors[index2].simulate(DEUTERANOPIA)
+      );
+      const double modeledDistance = std::min(protanDistance, deutanDistance);
+      const double distinguishability = (modeledDistance / MAX_DISTANCE) * PERCENT;
 
-            const double average1 = (color1.r + color1.g) / 2;
-            const double average2 = (color2.r + color2.g) / 2;
-
-            const color modeledColor1 = {average1, average1, color1.b};
-            const color modeledColor2 = {average2, average2, color2.b};
-
-            const double normalDistance = distance(color1, color2);
-            const double modeledDistance = distance(modeledColor1, modeledColor2);
-
-            const double distinguishability = (modeledDistance / maxDistance) * 100;
-
-            colorRating rating = rateDistinguishability(distinguishability);
-
-            results.push_back(
-                {index1, index2, normalDistance, modeledDistance, distinguishability, rating}
-            );
-        }
+      results.push_back(
+        {index1, index2, distinguishability, rateDistinguishability(distinguishability)}
+      );
     }
+  }
 
-    return results;
+  return results;
 }
 
 std::string getRatingName(colorRating rating) {
-    switch (rating) {
-    case colorRating::HIGHRISK:
-        return "High Risk";
-    case colorRating::CAUTION:
-        return "Caution";
-    case colorRating::SAFE:
-        return "Safe";
+  switch (rating) {
+    case colorRating::HIGHRISK: {
+      return "High Risk";
     }
-    return "";
+    case colorRating::CAUTION: {
+      return "Caution";
+    }
+    case colorRating::SAFE: {
+      return "Safe";
+    }
+  }
+
+  return "";
 }
 
-void printResults(colorRating rating, const resultList& results) {
-    int count = 0;
+void printResults(colorRating rating, const std::vector<pairResult>& results) {
+  int count = 0;
 
-    for (const pairResult& result : results) {
-        if (result.rating == rating) {
-            count++;
-        }
+  for (pairResult result : results) {
+    if (result.rating == rating) {
+      count++;
     }
+  }
 
-    if (count <= 0) {
-        return;
+  if (count <= 0) {
+    return;
+  }
+
+  std::cout << getRatingName(rating) << " (" << count << ")\n";
+  for (pairResult result : results) {
+    if (result.rating == rating) {
+      std::cout << "  Color " << result.color1 + 1 << " vs Color " << result.color2 + 1
+                << " (" << std::round(result.distinguishability * PERCENT) / PERCENT << "%)\n";
     }
-
-    const std::string ratingName = getRatingName(rating);
-
-    std::cout << ratingName << " (" << count << ")\n";
-    for (const pairResult& result : results) {
-        if (result.rating == rating) {
-            std::cout << "  Color " << result.color1 + 1 << " vs Color " << result.color2 + 1
-                      << " (" << std::round(result.distinguishability * 100) / 100 << "%)\n";
-        }
-    }
-    std::cout << "\n";
-}
-
-int main() {
-    const palette colors = readPalette();
-
-    if (colors.size() < 2) {
-        std::cout << "Please input at least 2 colors to compare.\n";
-        return 1;
-    }
-
-    const resultList results = comparePalette(colors);
-
-    std::cout << "Compared (" << colors.size() << ") colors.\n\n";
-    printResults(colorRating::HIGHRISK, results);
-    printResults(colorRating::CAUTION, results);
-    printResults(colorRating::SAFE, results);
-
-    return 0;
+  }
+  std::cout << "\n";
 }

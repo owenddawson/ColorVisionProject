@@ -2,9 +2,13 @@
 
 ## Description
 
-This program lets the user enter a palette of colors as comma-separated RGB values (each channel can be an integer or decimal from 0 to 255). After the palette is entered, the program compares every unique pair using a red-green color-vision model and reports each pair's distinguishability as High Risk, Caution, or Safe.
+This program reads a palette of colors from a file and compares every unique pair using a red-green color-vision model. Each pair's distinguishability is reported as High Risk, Caution, or Safe.
 
-At least two colors are required. Press Enter on an empty line to finish entering the palette.
+Colors can be written in a text file (one color per line) as comma-separated RGB values (each channel can be an integer or decimal from 0 to 255) or as hex codes (e.g. #FF7F0E). Hex codes are also read from JSON lists and from the fill and stroke colors of an SVG. Repeated colors are only compared once.
+
+Each color is simulated for protanopia and deuteranopia using the Machado (2009) model, and the pair is rated by whichever of the two makes the colors harder to tell apart.
+
+At least two colors are required.
 
 ## Developer
 
@@ -15,7 +19,7 @@ Owen Dawson
 To compile the program use the command:
 
 ```bash
-g++ main.cpp -o main
+g++ main.cpp color.cpp -o main
 ```
 
 to run the program use the command:
@@ -24,20 +28,23 @@ to run the program use the command:
 ./main
 ```
 
-Here is an example of the program running:
+Here is an example of the program running with palette.txt:
 
 ```text
-All color channel values can be integers or decimals, entered in comma separated formatting (e.g. 255.0, 128.5, 0).
-Press 'Enter' on an empty line to finish the palette.
-
-Enter Color 1 as r, g, b:
-255, 0, 0
-Enter Color 2 as r, g, b:
-0, 255, 0
-Enter Color 3 as r, g, b:
-
-Compared (2) colors.
+Enter the palette file name (.txt, .json, or .svg):
+palette.txt
+Compared (3) colors.
 
 High Risk (1)
-  Color 1 vs Color 2 (0%)
+  Color 2 vs Color 3 (7.1%)
+
+Caution (1)
+  Color 1 vs Color 2 (12.27%)
+
+Safe (1)
+  Color 1 vs Color 3 (27.41%)
 ```
+
+## Sources
+
+- Machado, G. M., Oliveira, M. M., & Fernandes, L. A. F. (2009). A physiologically-based model for simulation of color vision deficiency. *IEEE Transactions on Visualization and Computer Graphics, 15*(6), 1291-1298.
